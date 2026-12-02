@@ -1,0 +1,30 @@
+name: Weekly review issue
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 毎週月曜 08:00 JST
+    - cron: "0 23 * * 0"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  issue:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/weekly_issue.py > body.md
+          if [ -s body.md ]; then
+            gh issue create --title "今週のリリース $(TZ=Asia/Tokyo date +%Y-%m-%d)" --body-file body.md
+          else
+            echo "No new releases this week"
+          fi
