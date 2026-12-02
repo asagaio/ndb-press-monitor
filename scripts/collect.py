@@ -5,9 +5,11 @@ LLMは使わない。新しいリリースだけを本文ごと Markdown にし�
 
 使い方:
   python scripts/collect.py                    # 毎日の収集(両社のRSS)
-  python scripts/collect.py --backfill 2025-04 # ドコモは指定した年月以降の過去分も一覧ページから取る
+  python scripts/collect.py --backfill 2025-04 # 指定した年月以降の過去分も取る
 
-NTTドコモビジネス(ntt.com)は記事ページへの自動アクセスを受け付けないため、RSSのタイトル・要約・URLだけを保存する。
+NTTドコモビジネス(ntt.com)は記事ページと過去の一覧への自動アクセスを受け付けない(403)。新着は ntt.com の
+RSSで知り、本文は同じリリースを載せているプレスリリース配信サービス @Press(atpress.ne.jp)から取る。
+@Pressに無いものはRSSの要約だけを残す。過去分は @Press の発行元検索から取る。
 """
 from __future__ import annotations
 
@@ -34,8 +36,8 @@ COMPANIES = {
     "docomo-business": {
         "name": "NTTドコモビジネス",
         "rss": "https://www.ntt.com/index/rss.xml",
-        # ntt.com は記事ページ・過去の一覧への自動アクセスを弾く(403)。配信用のRSSだけを使う
-        "rss_only": True,
+        # 本文と過去分は @Press から。2025年7月の社名変更の前は旧社名で載っている
+        "atpress_publishers": ["NTTドコモビジネス株式会社", "NTTコミュニケーションズ株式会社"],
     },
     "docomo": {
         "name": "NTTドコモ",
@@ -150,7 +152,7 @@ def page_title(page: str) -> str:
 def item(company, url, title, date, category="", summary=""):
     url = urllib.parse.urlsplit(url.strip())._replace(query="", fragment="").geturl()  # RSSの計測用パラメータを落とす
     return {"company": company, "url": url, "title": re.sub(r"\s+", " ", html.unescape(title)).strip(),
-            "date": date, "category": category, "summary": summary.strip()}
+            "date": date, "category": category, "summary": summary.strip(), "atpress_url": ""}
 
 
 def parse_date(s: str) -> str:
@@ -212,12 +214,91 @@ def backfill_docomo(start: str) -> list[dict]:
     return items
 
 
+# ---------------------------------------------------------------- @Press(NTTドコモビジネスの本文と過去分)
+
+ATPRESS = "https://www.atpress.ne.jp"
+
+
+def norm_title(s: str) -> str:
+    s = re.sub(r"\((?:R|TM|C)\)|[®™©]", "", html.unescape(s))  # @Press は ® を (R) と書く
+    return re.sub(r"[\W_]+", "", s)
+
+
+def atpress_search(publisher: str, page: int = 1) -> list[tuple[str, str]]:
+    """発行元の名前で検索した一覧(新しい順、1ページ100件)。[(記事URL, タイトル)]"""
+    url = f"{ATPRESS}/news/search?q={urllib.parse.quote(publisher)}&search_mode=pr_publisher_name"
+    if page > 1:
+        url += f"&page={page}"
+    h = decode(fetch(url)[0])
+    out = []
+    for nid, inner in re.findall(r'<a [^>]*href="/news/(\d+)"[^>]*>(.*?)</a>', h, re.S):
+        t = re.search(r"<h3[^>]*>(.*?)</h3>", inner, re.S)
+        if t:
+            out.append((f"{ATPRESS}/news/{nid}",
+                        re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", t.group(1)))).strip()))
+    return out
+
+
+def atpress_article(url: str) -> tuple[str, str, str]:
+    """記事ページから (日付, タイトル, 本文)。"""
+    page = decode(fetch(url)[0])
+    text = html_to_text(page)
+    m = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日\s*\d{1,2}:\d{2}", text)
+    date = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else ""
+    # 前後の @Press の案内(発行者のリンク、カテゴリ・タグ・問い合わせ)を落とす
+    text = re.sub(r"\A.*?リリース一覧\n+", "", text, count=1, flags=re.S)
+    text = re.split(r"\n+カテゴリ\n", text)[0].strip()
+    return date, page_title(page), text
+
+
+def attach_atpress(items: list[dict], publisher: str) -> int:
+    """RSSの各リリースに、タイトルが一致する @Press の記事URLを付ける。"""
+    cands = [(norm_title(t), u) for u, t in atpress_search(publisher)]
+    hit = 0
+    for it in items:
+        k = norm_title(it["title"])[:20]
+        for t, u in cands:
+            if k and (t[:20] == k or k in t):
+                it["atpress_url"] = u
+                hit += 1
+                break
+    return hit
+
+
+def backfill_atpress(company: str, start: str, seen: set[str], limit: int = 0) -> list[dict]:
+    """@Press の発行元検索を新しい順にたどり、start(YYYY-MM)より古い記事が出たら止める。"""
+    items = []
+    for publisher in COMPANIES[company]["atpress_publishers"]:
+        page, done = 1, False
+        while not done:
+            results = atpress_search(publisher, page)
+            if not results:
+                break
+            for url, title in results:
+                if url in seen:
+                    continue
+                date, page_ttl, body = atpress_article(url)
+                if date and date[:7] < start:
+                    done = True
+                    break
+                it = item(company, url, page_ttl or title, date, "ニュースリリース")
+                it["atpress_url"] = url
+                it["_body"] = body
+                items.append(it)
+                seen.add(url)
+                if limit and len(items) >= limit:
+                    return items
+            page += 1
+    return items
+
+
 # ---------------------------------------------------------------- 保存
 
 def release_id(url: str) -> str:
     path = urllib.parse.urlparse(url).path
     path = re.sub(r"^/(about-us/press-releases/news/article|info/news_release|binary/pdf/info/news_release)/", "", path)
     path = re.sub(r"\.(html|pdf)$", "", path)
+    path = re.sub(r"^/news/(\d+)$", r"atpress-\1", path)
     return re.sub(r"[^\w-]+", "-", path).strip("-")
 
 
@@ -229,8 +310,7 @@ def target_path(it: dict) -> Path:
 def already_saved() -> set[str]:
     seen = set()
     for f in OUT.rglob("*.md"):
-        m = re.search(r"^url: (.+)$", f.read_text(encoding="utf-8")[:2000], re.M)
-        if m:
+        for m in re.finditer(r"^(?:url|atpress_url): (.+)$", f.read_text(encoding="utf-8")[:2000], re.M):
             seen.add(m.group(1).strip())
     return seen
 
@@ -240,9 +320,14 @@ def yaml_str(s: str) -> str:
 
 
 def save(it: dict) -> Path:
-    if COMPANIES[it["company"]].get("rss_only"):
-        # 本文のページは自動アクセスを受け付けないので、RSSの要約だけを残す
-        body, kind = it["summary"], "rss-summary"
+    if "_body" in it:  # @Press の過去分(一覧を読むときに本文も取ってある)
+        body, kind = it["_body"], "atpress"
+    elif COMPANIES[it["company"]].get("atpress_publishers"):
+        if it["atpress_url"]:
+            date, _, body = atpress_article(it["atpress_url"])
+            kind = "atpress"
+        else:  # @Press に無いものは RSS の要約だけ
+            body, kind = it["summary"], "rss-summary"
     else:
         body, kind = fetch_body(it)
     return write(it, body, kind)
@@ -272,6 +357,7 @@ def write(it: dict, body: str, kind: str) -> Path:
         f"title: {yaml_str(it['title'])}\n"
         f"date: {it['date']}\n"
         f"url: {it['url']}\n"
+        + (f"atpress_url: {it['atpress_url']}\n" if it.get("atpress_url") else "") +
         f"category: {yaml_str(it['category'])}\n"
         f"format: {kind}\n"
         f"fetched_at: {fetched}\n"
@@ -290,31 +376,43 @@ def main() -> int:
     args = ap.parse_args()
 
     companies = [args.only] if args.only else list(COMPANIES)
+    seen = already_saved()
     items: list[dict] = []
     failed_lists = []
     for c in companies:
+        conf = COMPANIES[c]
+        got = []
         try:
             got = read_rss(c)
             print(f"{c}: RSS {len(got)}件")
-            items += got
         except Exception as e:
             print(f"! {c}: RSSを取れなかった: {e}", file=sys.stderr)
             failed_lists.append(c)
-        if args.backfill and not COMPANIES[c].get("rss_only"):
+        if got and conf.get("atpress_publishers"):
             try:
-                got = backfill_docomo(args.backfill)
-                print(f"{c}: 過去分の一覧 {len(got)}件")
-                items += got
+                print(f"{c}: @Pressで本文が見つかった {attach_atpress(got, conf['atpress_publishers'][0])}件")
             except Exception as e:
-                print(f"! {c}: 過去分の一覧を取れなかった: {e}", file=sys.stderr)
+                print(f"! {c}: @Pressの一覧を取れなかった(要約だけ残す): {e}", file=sys.stderr)
+        items += got
+        if args.backfill:
+            try:
+                if conf.get("atpress_publishers"):
+                    skip = seen | {it["atpress_url"] for it in got if it["atpress_url"]}
+                    back = backfill_atpress(c, args.backfill, skip, args.limit)
+                else:
+                    back = backfill_docomo(args.backfill)
+                print(f"{c}: 過去分 {len(back)}件")
+                items += back
+            except Exception as e:
+                print(f"! {c}: 過去分を取れなかった: {e}", file=sys.stderr)
                 failed_lists.append(c)
 
-    seen = already_saved()
     new, dup = [], set()
     for it in items:
-        if not it["url"] or it["url"] in seen or it["url"] in dup:
+        keys = {it["url"], it["atpress_url"]} - {""}
+        if not it["url"] or keys & seen or keys & dup:
             continue
-        dup.add(it["url"])
+        dup |= keys
         new.append(it)
     new.sort(key=lambda x: x["date"])
     if args.limit:

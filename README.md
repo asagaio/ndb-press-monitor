@@ -4,12 +4,13 @@ NTTドコモ・NTTドコモビジネスのニュースリリースを毎日集�
 
 ## 何をいつ取るか
 
-| 会社 | 取得元 | 保存する中身 | 過去分 |
+| 会社 | 新着を知る | 本文 | 過去分(2025年4月〜) |
 |---|---|---|---|
-| NTTドコモビジネス | RSS `https://www.ntt.com/index/rss.xml`(直近40件) | タイトル・日付・URL・RSSの要約(冒頭の段落) | 取らない |
-| NTTドコモ | RSS `https://www.docomo.ne.jp/info/rss/news_release.rdf`(直近25件)と年度別の一覧 `year.html?year=YYYY` | タイトル・日付・URL・本文(HTMLはページの本文、トピックスはPDFの文字) | 2025年4月以降 |
+| NTTドコモビジネス | ntt.com のRSS `https://www.ntt.com/index/rss.xml`(直近40件) | @Press(atpress.ne.jp)の同じリリース。タイトルで突き合わせる | @Press の発行元検索。2025年7月より前は旧社名「NTTコミュニケーションズ株式会社」 |
+| NTTドコモ | RSS `https://www.docomo.ne.jp/info/rss/news_release.rdf`(直近25件) | ドコモのページ(トピックスはPDFの文字) | 年度別の一覧 `year.html?year=YYYY` |
 
-- NTTドコモビジネス(ntt.com)は記事ページと過去の一覧への自動アクセスを受け付けない(403)。配信用のRSSだけを使い、本文は取らない
+- ntt.com は記事ページと過去の一覧への自動アクセスを受け付けない(403)。名乗り(User-Agent)を変えて通すことはしない。本文は、同社がリリースを配信している @Press から取る
+- @Press に無いリリース(社員ボランティアなど一部)は、ntt.com のRSSの要約だけを残す(`format: rss-summary`)
 - ドコモは個人向けのリリースも全部ためる。法人系かどうかはウィキへ反映するときに判定する
 - 保存先: `releases/<docomo-business|docomo>/<年>/<日付>_<ID>.md`。保存済み(同じURL)は取り直さない
 
